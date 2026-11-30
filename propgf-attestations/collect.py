@@ -8,6 +8,9 @@ Prints a JSON blob with every value that changes month to month. Everything
 else in the attestation (multiaddrs, wallet, miner ID, signing key) is static
 and copied from the previous month's file.
 
+The forest-explorer faucet wallet does ~1,500 sends a month, so the faucet
+scan pages ~15-20 times per wallet.
+
 Filfox list endpoints return newest-first, so the miner block count uses a
 binary search over the page index instead of walking ~2500 pages.
 """
@@ -18,9 +21,17 @@ import functools
 import json
 import socket
 import sys
+import time
+import urllib.error
 import urllib.request
 
-FAUCET = "t1lo4ajjyeygqn3lkrw6izwz6aft5chshngs6gjxa"
+# Faucet hot wallets. forest-explorer.chainsafe.dev/faucet/calibnet sends from
+# t096450; the legacy t090 wallet stopped sending on 2026-11-12, when
+# faucet.calibnet.chainsafe-fil.io started redirecting to forest-explorer.
+FAUCETS = {
+    "t096450": "t15ydyu3d65gznpp2qxwpkjsgz4waubeunn6upvla",
+    "t090": "t1lo4ajjyeygqn3lkrw6izwz6aft5chshngs6gjxa",
+}
 MINER = "t0181521"
 FILFOX = "https://calibration.filfox.info/api/v1"
 ARCHIVE = "https://forest-archive.chainsafe.dev"
@@ -32,8 +43,14 @@ BOOTSTRAP = [
 def get(url):
     # forest-archive.chainsafe.dev 403s the default urllib User-Agent.
     req = urllib.request.Request(url, headers={"User-Agent": "curl/8.7.1"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.load(r)
+    for attempt in range(4):  # Filfox occasionally times out the TLS handshake
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def month_bounds(month):
@@ -69,15 +86,16 @@ def snapshots(month):
     return out
 
 
-def faucet(start, end):
+def faucet(addr, start, end):
     """Walk transfers newest-first until before `start`. A month is a few
     hundred rows, so this is cheap. Also returns lifetime counts trimmed to
     the end of the month."""
     outgoing = after = page = 0
+    sends = []
     total = None
     done = False
     while not done:
-        d = get(f"{FILFOX}/address/{FAUCET}/transfers?pageSize=100&page={page}")
+        d = get(f"{FILFOX}/address/{addr}/transfers?pageSize=100&page={page}")
         total = total if total is not None else d["totalCount"]
         items = d.get("transfers", [])
         if not items:
@@ -89,14 +107,15 @@ def faucet(start, end):
             if t["timestamp"] < start:
                 done = True
                 break
-            if t.get("type") == "send" and t.get("from") == FAUCET:
+            if t.get("type") == "send" and t.get("from") == addr:
                 outgoing += 1
+                sends.append(t["timestamp"])
         page += 1
 
     msgs_after, page = 0, 0
     msgs_total = None
     while True:
-        d = get(f"{FILFOX}/address/{FAUCET}/messages?pageSize=100&page={page}")
+        d = get(f"{FILFOX}/address/{addr}/messages?pageSize=100&page={page}")
         msgs_total = msgs_total if msgs_total is not None else d["totalCount"]
         items = d.get("messages", [])
         if not items or items[-1]["timestamp"] < end:
@@ -106,7 +125,10 @@ def faucet(start, end):
         page += 1
 
     return {
+        "address": addr,
         "outgoing_transfers": outgoing,
+        "first_send": iso(min(sends)) if sends else None,
+        "last_send": iso(max(sends)) if sends else None,
         "lifetime_transfers": total - after,
         "lifetime_messages": msgs_total - msgs_after,
     }
@@ -150,7 +172,7 @@ def main():
 
     with cf.ThreadPoolExecutor(max_workers=4) as ex:
         f_snap = ex.submit(snapshots, month)
-        f_faucet = ex.submit(faucet, start, end)
+        f_faucet = {k: ex.submit(faucet, a, start, end) for k, a in FAUCETS.items()}
         f_blocks = ex.submit(miner_blocks, start, end)
         f_tcp = ex.submit(lambda: {h: tcp_ok(h) for h in BOOTSTRAP})
         info = get(f"{FILFOX}/address/{MINER}")["miner"]
@@ -159,7 +181,7 @@ def main():
             "month": month,
             "bootstrap_tcp_34000": f_tcp.result(),
             "snapshots": f_snap.result(),
-            "faucet": f_faucet.result(),
+            "faucet": {k: f.result() for k, f in f_faucet.items()},
             "miner": {
                 **f_blocks.result(),
                 "qap_tib": round(int(info["qualityAdjPower"]) / 2**40, 2),

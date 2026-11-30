@@ -5,8 +5,8 @@ ChainSafe-operated Filecoin network infrastructure services:
 
 - Mainnet and Calibnet bootstrap nodes
 - Snapshot service (`forest-archive.chainsafe.dev`)
-- Calibnet faucet (`faucet.calibnet.chainsafe-fil.io` and
-  `forest-explorer.chainsafe.dev/faucet/calibnet`)
+- Calibnet faucet (`forest-explorer.chainsafe.dev/faucet/calibnet`; the
+  legacy `faucet.calibnet.chainsafe-fil.io` redirects there)
 - Calibnet storage miner `t0181521`
 
 Each monthly file lists the multiaddrs, wallet addresses, miner IDs, and
@@ -43,8 +43,10 @@ Then copy the previous month's file to `<YYYY-MM>.md` and update only:
    file documented the `/dnsaddr` migration.
 3. §2 — the four `search=<YYYY-MM>` listing URLs, plus the file counts and
    first/last upload timestamps from `snapshots`.
-4. §3 — `outgoing_transfers`, `lifetime_transfers`, `lifetime_messages`.
-   Lifetime totals are trimmed to 23:59:59 UTC on the last day of the month.
+4. §3 — `outgoing_transfers`, `lifetime_transfers`, `lifetime_messages` for
+   each faucet wallet under `faucet` (forest-explorer's `t096450` and the
+   legacy `t090`, which stopped sending on 2026-11-12). Lifetime totals are
+   trimmed to 23:59:59 UTC on the last day of the month.
 5. §4 — `blocks_won` (round it; the exact count drifts as Filfox indexes),
    plus QAP, sector, and fault figures if they moved.
 6. §6 — the `git log` path.
